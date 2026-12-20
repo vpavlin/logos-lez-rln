@@ -1,5 +1,10 @@
 # RLN membership voucher (spike)
 
+> **Status: spike.** Works end to end on a local LEZ v0.4.1 sequencer; not audited,
+> not deployed to testnet. Built on top of the unmodified RLN registry in this repo.
+> Report with context and open questions:
+> https://data.vpavlin.xyz/reviews/rln-voucher-2026-12-20/
+
 A LEZ program that holds a giver's native tokens in a voucher bound to a
 one-time key. Whoever holds the key's secret can turn the voucher into ONE RLN
 membership for an identity commitment they choose, without funds: any relayer
@@ -47,6 +52,50 @@ accelerates SHA-256. The voucher session costs 180,670 cycles, and the whole
 
 The signature is 2,160 bytes. Sign only once per key (see
 `voucher-layouts/src/lib.rs`, `wots`).
+
+## What the end-to-end test proves
+
+On a local sequencer (`tools/voucher-e2e-local.sh`), with a 400M voucher and a
+registry priced at 1M per membership at rate 100:
+
+- A claimer whose account holds nothing gets a membership for their own
+  `id_commitment`. The relayer signs and pays the fee; the treasury receives
+  exactly the price; the escrow ends at 0; the relayer nets
+  +400M reimbursement − 1M price − ~74.4M fee.
+- Refused on chain: a replayed deposit, a tampered `id_commitment`, a tampered
+  relayer (a front-runner reusing the signature), a refund before expiry, a
+  second redeem, a refund of a redeemed voucher, a redeem of a refunded voucher.
+- An expired voucher is refunded to its giver.
+
+## Caveats
+
+- **Gas headroom is thin.** `Redeem` uses 93% of the 10M ceiling, almost all of
+  it RLN's own merkle insert. RLN registration already fails from leaf 384 as
+  the tree grows; through a voucher it fails earlier. A cheaper insert upstream
+  helps both.
+- **A failed signature check charges the relayer the full declared gas**
+  (it is a guest panic). Relayers must verify the signature off-chain first;
+  that is cheap.
+- **The relayer fronts price + fee**; native credits (the reimbursement) land
+  at the end of the transaction.
+- **One signature per voucher key.** The claimer signs for one relayer. If that
+  relayer never submits, the voucher expires and goes back to the giver; signing
+  again with the same W-OTS key would leak it.
+- **Not private.** Anyone, the giver included, can see which `id_commitment`
+  a voucher became. Privacy is a separate exploration.
+- LEZ `dev` has moved past the v0.4.x actor/grant model this is written in;
+  porting will be needed when testnet upgrades.
+
+## Wiring into allocators (not built)
+
+An allocator would accept an auth type `lez-voucher` whose payload carries the
+voucher program id, giver, voucher pubkey and the W-OTS signature, and submit
+`Redeem` (with its own payer as relayer) instead of `Register`. That needs a
+`redeem` method in the registry module, a branch in the allocator service's
+`execute`, and an in-service check of the signature and the voucher's on-chain
+state (`verify_auth` today doesn't see the `id_commitment` and relayer the
+signature covers). Allocators also need to advertise their payer account so
+claimers can sign for it.
 
 ## Run
 

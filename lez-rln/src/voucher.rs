@@ -17,8 +17,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use nssa::{AccountId, Actor, program::Program};
 use nssa_core::{
-    native_token::NATIVE_TOKEN_PROGRAM_ID,
     account::ActorState,
+    native_token::NATIVE_TOKEN_PROGRAM_ID,
     program::{PdaSeed, ReceiveInput, Transition},
 };
 use voucher_layouts::{
@@ -63,7 +63,11 @@ pub fn new_voucher_key() -> SecretKey {
     key
 }
 
-pub fn voucher_account(voucher_program: &AccountId, giver: &AccountId, pubkey: &[u8; 32]) -> AccountId {
+pub fn voucher_account(
+    voucher_program: &AccountId,
+    giver: &AccountId,
+    pubkey: &[u8; 32],
+) -> AccountId {
     AccountId::for_public_pda(
         voucher_program,
         &PdaSeed::new(voucher_seed(giver.value(), pubkey)),
@@ -71,7 +75,10 @@ pub fn voucher_account(voucher_program: &AccountId, giver: &AccountId, pubkey: &
 }
 
 pub fn voucher_actor(voucher_program: &AccountId, giver: &AccountId, pubkey: &[u8; 32]) -> Actor {
-    Actor::new(voucher_account(voucher_program, giver, pubkey), *voucher_program)
+    Actor::new(
+        voucher_account(voucher_program, giver, pubkey),
+        *voucher_program,
+    )
 }
 
 pub async fn read_voucher(
@@ -158,8 +165,8 @@ pub async fn send_deposit(
     terms: &VoucherTerms,
 ) -> Result<common::HashType, wallet::ExecutionFailureKind> {
     let accounts = deposit_accounts(voucher_program, &key.public_key(), giver);
-    let message = Program::serialize_message(deposit_message(key, giver, terms))
-        .expect("message serializes");
+    let message =
+        Program::serialize_message(deposit_message(key, giver, terms)).expect("message serializes");
     wallet
         .send_pub_tx_paid_by(accounts, 0, message, Some(*giver))
         .await

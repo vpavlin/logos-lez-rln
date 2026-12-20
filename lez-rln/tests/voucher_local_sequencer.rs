@@ -20,9 +20,9 @@ use logos_lez_rln::{
         tx_outcome,
     },
     voucher::{
-        Send, VoucherTerms, new_voucher_key, deposit_message, load_voucher_program, read_voucher, redeem_accounts,
-        redeem_message, refund_accounts, deposit_accounts, replay_redeem, send, send_deposit, sign_redeem,
-        voucher_account, voucher_binary,
+        Send, VoucherTerms, deposit_accounts, deposit_message, load_voucher_program,
+        new_voucher_key, read_voucher, redeem_accounts, redeem_message, refund_accounts,
+        replay_redeem, send, send_deposit, sign_redeem, voucher_account, voucher_binary,
     },
 };
 use nssa::AccountId;
@@ -72,7 +72,12 @@ async fn expect_reverted(wallet: &Wallet, hash: common::HashType, what: &str) {
 }
 
 /// A new wallet account funded by the genesis payer.
-async fn funded_account(wallet: &mut Wallet, payer: AccountId, amount: u128, what: &str) -> AccountId {
+async fn funded_account(
+    wallet: &mut Wallet,
+    payer: AccountId,
+    amount: u128,
+    what: &str,
+) -> AccountId {
     let (id, _) = wallet.create_new_account_public(None);
     wallet.store_persistent_data().expect("store wallet");
     let (hash, _) = NativeTokenTransfer(&*wallet)
@@ -177,7 +182,11 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
         .expect("voucher A exists");
     assert_eq!(state_a.status, VoucherStatus::Active);
     assert_eq!(state_a.amount, VOUCHER_AMOUNT);
-    assert_eq!(balance(&wallet, &escrow_a).await, VOUCHER_AMOUNT, "escrow funded");
+    assert_eq!(
+        balance(&wallet, &escrow_a).await,
+        VOUCHER_AMOUNT,
+        "escrow funded"
+    );
     let giver_after = balance(&wallet, &giver).await;
     println!(
         "  giver paid {} = amount {VOUCHER_AMOUNT} + deposit fee {}",
@@ -222,12 +231,33 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
         println!("  {what:<14} {cycles:>10}");
         total += cycles;
     }
-    println!("  {:<14} {total:>10} ({:.1}% of 10M)", "Redeem total", total as f64 / 1e5);
+    println!(
+        "  {:<14} {total:>10} ({:.1}% of 10M)",
+        "Redeem total",
+        total as f64 / 1e5
+    );
 
     let accounts = |idc: &[u8; 32], relayer: &AccountId| {
-        redeem_accounts(&voucher_program, &rln, &giver, &pub_a, &tree_id, idc, relayer, &treasury)
+        redeem_accounts(
+            &voucher_program,
+            &rln,
+            &giver,
+            &pub_a,
+            &tree_id,
+            idc,
+            relayer,
+            &treasury,
+        )
     };
-    match send(&mut wallet, accounts(&idc, &relayer), &good, &relayer, Send::DryRun).await {
+    match send(
+        &mut wallet,
+        accounts(&idc, &relayer),
+        &good,
+        &relayer,
+        Send::DryRun,
+    )
+    .await
+    {
         Err(ExecutionFailureKind::DryRun(report)) => println!("  wallet dry run: {report:?}"),
         other => println!("  wallet dry run returned {other:?}"),
     }
@@ -260,18 +290,29 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     .expect("tampered-relayer redeem submits");
     expect_reverted(&wallet, hash, "redeem with a tampered relayer").await;
     assert_eq!(
-        read_voucher(&wallet, &voucher_program, &giver, &pub_a).await.unwrap().status,
+        read_voucher(&wallet, &voucher_program, &giver, &pub_a)
+            .await
+            .unwrap()
+            .status,
         VoucherStatus::Active,
         "tampered redeems leave the voucher active"
     );
-    assert!(read_membership(&wallet, &rln, &tree_id, &idc).await.is_none());
+    assert!(
+        read_membership(&wallet, &rln, &tree_id, &idc)
+            .await
+            .is_none()
+    );
 
     // ── refund of an unexpired voucher is refused ─────────────────────
     let now = read_chain_time_ms(&wallet).await;
     let hash = send(
         &mut wallet,
         refund_accounts(&voucher_program, &pub_a, &giver),
-        &VoucherMessage::Refund { voucher_pubkey: pub_a, giver: *giver.value(), now_ms: now },
+        &VoucherMessage::Refund {
+            voucher_pubkey: pub_a,
+            giver: *giver.value(),
+            now_ms: now,
+        },
         &giver,
         Send::Unsimulated,
     )
@@ -299,15 +340,28 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
         .expect("THE MEMBERSHIP EXISTS for the claimer's commitment");
     assert_eq!(membership.id_commitment, idc);
     assert_eq!(membership.rate_limit, RATE_LIMIT);
-    let leaf = find_leaf_index(&fetch_tree_state(&wallet, &rln, &tree_id).await, &claimer.leaf_bytes);
+    let leaf = find_leaf_index(
+        &fetch_tree_state(&wallet, &rln, &tree_id).await,
+        &claimer.leaf_bytes,
+    );
     assert!(leaf.is_some(), "the leaf is in the tree");
     let relayer_after = balance(&wallet, &relayer).await;
     let treasury_after = balance(&wallet, &treasury).await;
-    assert_eq!(treasury_after - treasury_before, price, "treasury got the price");
+    assert_eq!(
+        treasury_after - treasury_before,
+        price,
+        "treasury got the price"
+    );
     assert_eq!(balance(&wallet, &escrow_a).await, 0, "escrow emptied");
     assert_eq!(
-        read_voucher(&wallet, &voucher_program, &giver, &pub_a).await.unwrap().status,
-        VoucherStatus::Redeemed { id_commitment: idc, relayer: *relayer.value() }
+        read_voucher(&wallet, &voucher_program, &giver, &pub_a)
+            .await
+            .unwrap()
+            .status,
+        VoucherStatus::Redeemed {
+            id_commitment: idc,
+            relayer: *relayer.value()
+        }
     );
     let gained = relayer_after as i128 - relayer_before as i128;
     let fee = VOUCHER_AMOUNT as i128 - price as i128 - gained;
@@ -316,7 +370,10 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
          = +{VOUCHER_AMOUNT} reimbursement - {price} price - {fee} tx fee"
     );
     assert!(fee > 0, "the relayer paid a fee");
-    assert!(gained >= 0, "the voucher amount covers price + fee: relayer not out of pocket");
+    assert!(
+        gained >= 0,
+        "the voucher amount covers price + fee: relayer not out of pocket"
+    );
 
     // ── second redeem refused ─────────────────────────────────────────
     println!("== double redeem");
@@ -334,7 +391,11 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     let hash = send(
         &mut wallet,
         refund_accounts(&voucher_program, &pub_a, &giver),
-        &VoucherMessage::Refund { voucher_pubkey: pub_a, giver: *giver.value(), now_ms: now },
+        &VoucherMessage::Refund {
+            voucher_pubkey: pub_a,
+            giver: *giver.value(),
+            now_ms: now,
+        },
         &giver,
         Send::Unsimulated,
     )
@@ -363,7 +424,11 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     let hash = send(
         &mut wallet,
         refund_accounts(&voucher_program, &pub_b, &giver),
-        &VoucherMessage::Refund { voucher_pubkey: pub_b, giver: *giver.value(), now_ms: now },
+        &VoucherMessage::Refund {
+            voucher_pubkey: pub_b,
+            giver: *giver.value(),
+            now_ms: now,
+        },
         &giver,
         Send::Simulated,
     )
@@ -372,7 +437,10 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     expect_included(&wallet, hash, "refund B after expiry").await;
     assert_eq!(balance(&wallet, &escrow_b).await, 0, "escrow B emptied");
     assert_eq!(
-        read_voucher(&wallet, &voucher_program, &giver, &pub_b).await.unwrap().status,
+        read_voucher(&wallet, &voucher_program, &giver, &pub_b)
+            .await
+            .unwrap()
+            .status,
         VoucherStatus::Refunded
     );
     let giver_after = balance(&wallet, &giver).await;
@@ -383,10 +451,26 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     assert!(giver_after > giver_before, "the giver got the escrow back");
 
     // A redeem of the refunded voucher is refused.
-    let sig_b = sign_redeem(&voucher_program, &key_b, &giver, &terms_b, &other_idc, &relayer);
+    let sig_b = sign_redeem(
+        &voucher_program,
+        &key_b,
+        &giver,
+        &terms_b,
+        &other_idc,
+        &relayer,
+    );
     let hash = send(
         &mut wallet,
-        redeem_accounts(&voucher_program, &rln, &giver, &pub_b, &tree_id, &other_idc, &relayer, &treasury),
+        redeem_accounts(
+            &voucher_program,
+            &rln,
+            &giver,
+            &pub_b,
+            &tree_id,
+            &other_idc,
+            &relayer,
+            &treasury,
+        ),
         &redeem_message(pub_b, &giver, other_idc, &relayer, now, sig_b.clone()),
         &relayer,
         Send::Unsimulated,

@@ -430,10 +430,7 @@ mod tests {
 
         let register = &resp.sync_messages[0];
         let rln = AccountId::new(RLN);
-        assert_eq!(
-            register.to,
-            Actor::new(pda(&rln, config_seed(&TREE)), rln)
-        );
+        assert_eq!(register.to, Actor::new(pda(&rln, config_seed(&TREE)), rln));
         assert_eq!(
             register.grants,
             BTreeSet::from([Actor::native_balance(AccountId::new(RELAYER))])

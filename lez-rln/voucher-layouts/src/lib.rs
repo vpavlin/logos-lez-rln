@@ -72,7 +72,10 @@ pub enum VoucherMessage {
 pub enum VoucherStatus {
     Active,
     /// Redeemed for `id_commitment`, reimbursing `relayer`.
-    Redeemed { id_commitment: [u8; 32], relayer: [u8; 32] },
+    Redeemed {
+        id_commitment: [u8; 32],
+        relayer: [u8; 32],
+    },
     Refunded,
 }
 
@@ -315,8 +318,15 @@ pub mod wots {
                 short.chains.pop();
                 assert!(!verify(&pk, &digest, &short), "a short signature");
             }
-            let other_key = SecretKey { seed: [4; 32], ..key() };
-            assert!(!verify(&other_key.public_key(), &[0; 32], &k.sign(&[0; 32])));
+            let other_key = SecretKey {
+                seed: [4; 32],
+                ..key()
+            };
+            assert!(!verify(
+                &other_key.public_key(),
+                &[0; 32],
+                &k.sign(&[0; 32])
+            ));
         }
 
         #[test]

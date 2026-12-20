@@ -7,7 +7,7 @@
 # One shared CARGO_TARGET_DIR (VOUCHER_TARGET_DIR) for the sequencer and the
 # host test keeps disk use down; debuginfo off for the same reason.
 #
-#   bash tools/e2e-local.sh [-- <extra cargo test args>]
+#   bash tools/voucher-e2e-local.sh [-- <extra cargo test args>]
 #
 # Everything throwaway lives under dev/e2e/ (wallet, sequencer log). The guest
 # `.bin`s must already be built and staged in
