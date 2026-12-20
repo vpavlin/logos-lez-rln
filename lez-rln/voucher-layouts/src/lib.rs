@@ -149,6 +149,9 @@ pub mod exit {
     pub const EXIT_VOUCHER_EXPIRED: u8 = 41;
     pub const EXIT_VOUCHER_NOT_EXPIRED: u8 = 42;
     pub const EXIT_VOUCHER_MISSING: u8 = 43;
+    /// The signature does not verify. An exit, not a panic, so the relayer that
+    /// submitted it pays the cycles run, not the full declared gas.
+    pub const EXIT_VOUCHER_BAD_SIGNATURE: u8 = 44;
 }
 
 /// Borsh bytes of a value (infallible for these types).

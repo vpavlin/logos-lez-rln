@@ -27,8 +27,8 @@ use rln_layouts::{CLOCK_CLAIM_TOLERANCE_MS, Message as RlnMessage, config_seed};
 use voucher_layouts::{
     VoucherMessage, VoucherState, VoucherStatus, encode,
     exit::{
-        EXIT_VOUCHER_EXPIRED, EXIT_VOUCHER_MISSING, EXIT_VOUCHER_NOT_ACTIVE,
-        EXIT_VOUCHER_NOT_EXPIRED,
+        EXIT_VOUCHER_BAD_SIGNATURE, EXIT_VOUCHER_EXPIRED, EXIT_VOUCHER_MISSING,
+        EXIT_VOUCHER_NOT_ACTIVE, EXIT_VOUCHER_NOT_EXPIRED,
     },
     redeem_digest, voucher_seed, wots,
 };
@@ -49,8 +49,9 @@ fn require_receiver(input: &ReceiveInput, seed: [u8; 32]) {
 
 /// Verify the voucher key's one-time signature over a 32-byte digest.
 pub fn verify_voucher_signature(pubkey: &[u8; 32], digest: &[u8; 32], signature: &wots::Signature) {
-    assert!(
+    ensure!(
         wots::verify(pubkey, digest, signature),
+        EXIT_VOUCHER_BAD_SIGNATURE,
         "invalid voucher signature"
     );
 }
@@ -474,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "invalid voucher signature")]
+    #[should_panic(expected = "exit 44: invalid voucher signature")]
     fn redeem_for_another_commitment_is_refused() {
         let mut other = commitment();
         other[1] = 1;
@@ -485,7 +486,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "invalid voucher signature")]
+    #[should_panic(expected = "exit 44: invalid voucher signature")]
     fn redeem_for_another_relayer_is_refused() {
         let _ = handle_message(
             &input(Some(&state(VoucherStatus::Active)), &[OTHER]),

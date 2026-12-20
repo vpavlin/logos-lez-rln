@@ -73,9 +73,10 @@ registry priced at 1M per membership at rate 100:
   it RLN's own merkle insert. RLN registration already fails from leaf 384 as
   the tree grows; through a voucher it fails earlier. A cheaper insert upstream
   helps both.
-- **A failed signature check charges the relayer the full declared gas**
-  (it is a guest panic). Relayers must verify the signature off-chain first;
-  that is cheap.
+- **A bad signature is cheap for the relayer.** The program fails it with an
+  error exit (code 44), not a panic, so the submitter is charged the cycles run
+  (a 1,478,544 debit in the e2e run) instead of the full declared gas (~80M with a panic).
+  Relayers should still verify the signature off-chain first; that's free.
 - **The relayer fronts price + fee**; native credits (the reimbursement) land
   at the end of the transaction.
 - **One signature per voucher key.** The claimer signs for one relayer. If that

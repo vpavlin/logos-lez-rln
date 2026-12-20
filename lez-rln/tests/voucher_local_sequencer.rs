@@ -267,6 +267,7 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     let mut other_idc = idc;
     other_idc[0] ^= 1;
     let now = read_chain_time_ms(&wallet).await;
+    let relayer_before_bad = balance(&wallet, &relayer).await;
     let hash = send(
         &mut wallet,
         accounts(&other_idc, &relayer),
@@ -277,6 +278,10 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     .await
     .expect("tampered-commitment redeem submits");
     expect_reverted(&wallet, hash, "redeem with a tampered id_commitment").await;
+    println!(
+        "  the relayer paid {} for submitting a bad signature",
+        relayer_before_bad - balance(&wallet, &relayer).await
+    );
     // A front-runner (the giver here, funded) replays the claimer's signature
     // naming itself as relayer.
     let hash = send(
