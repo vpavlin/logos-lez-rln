@@ -12,7 +12,6 @@
 
 use std::time::Duration;
 
-use ed25519_dalek::SigningKey;
 use logos_lez_rln::{
     merkle_tree::{fetch_tree_state, find_leaf_index},
     rln::client::{
@@ -21,7 +20,7 @@ use logos_lez_rln::{
         tx_outcome,
     },
     voucher::{
-        Send, VoucherTerms, deposit_message, load_voucher_program, read_voucher, redeem_accounts,
+        Send, VoucherTerms, new_voucher_key, deposit_message, load_voucher_program, read_voucher, redeem_accounts,
         redeem_message, refund_accounts, deposit_accounts, replay_redeem, send, send_deposit, sign_redeem,
         voucher_account, voucher_binary,
     },
@@ -105,10 +104,6 @@ async fn wait_for_clock(wallet: &Wallet, threshold_ms: u64) -> u64 {
     panic!("chain time never reached {threshold_ms}");
 }
 
-fn new_voucher_key() -> SigningKey {
-    SigningKey::generate(&mut rand_core::OsRng)
-}
-
 #[tokio::test]
 async fn voucher_lifecycle_on_a_live_sequencer() {
     if std::env::var_os("LEZ_RLN_LOCAL_SEQUENCER").is_none() {
@@ -162,7 +157,7 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     // ── giver deposits voucher A ──────────────────────────────────────
     println!("== deposit voucher A");
     let key_a = new_voucher_key();
-    let pub_a = key_a.verifying_key().to_bytes();
+    let pub_a = key_a.public_key();
     let now = read_chain_time_ms(&wallet).await;
     let terms_a = VoucherTerms {
         amount: VOUCHER_AMOUNT,
@@ -171,13 +166,13 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
         tree_id,
         rate_limit: RATE_LIMIT,
     };
-    let escrow_a = voucher_account(&voucher_program, &pub_a);
+    let escrow_a = voucher_account(&voucher_program, &giver, &pub_a);
     let giver_before = balance(&wallet, &giver).await;
     let hash = send_deposit(&wallet, &voucher_program, &key_a, &giver, &terms_a)
         .await
         .expect("deposit A sends");
     expect_included(&wallet, hash, "deposit A").await;
-    let state_a = read_voucher(&wallet, &voucher_program, &pub_a)
+    let state_a = read_voucher(&wallet, &voucher_program, &giver, &pub_a)
         .await
         .expect("voucher A exists");
     assert_eq!(state_a.status, VoucherStatus::Active);
@@ -194,7 +189,7 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     let hash = send(
         &mut wallet,
         deposit_accounts(&voucher_program, &pub_a, &giver),
-        &deposit_message(&voucher_program, &key_a, &giver, &terms_a),
+        &deposit_message(&key_a, &giver, &terms_a),
         &giver,
         Send::Unsimulated,
     )
@@ -204,16 +199,17 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     assert_eq!(balance(&wallet, &escrow_a).await, VOUCHER_AMOUNT);
 
     // ── the claimer authorizes (relayer, idc); relayer measures ───────
-    let sig = sign_redeem(&voucher_program, &key_a, &terms_a, &idc, &relayer);
+    let sig = sign_redeem(&voucher_program, &key_a, &giver, &terms_a, &idc, &relayer);
 
     println!("== cycle replay of Redeem (per session, current chain state)");
     let now = read_chain_time_ms(&wallet).await;
-    let good = redeem_message(pub_a, idc, &relayer, now, sig);
+    let good = redeem_message(pub_a, &giver, idc, &relayer, now, sig.clone());
     let log = replay_redeem(
         &wallet,
         (&voucher_program, &voucher_program_bin),
         &rln,
         (&registration_program, &merkle_program),
+        &giver,
         &pub_a,
         &tree_id,
         &idc,
@@ -229,7 +225,7 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     println!("  {:<14} {total:>10} ({:.1}% of 10M)", "Redeem total", total as f64 / 1e5);
 
     let accounts = |idc: &[u8; 32], relayer: &AccountId| {
-        redeem_accounts(&voucher_program, &rln, &pub_a, &tree_id, idc, relayer, &treasury)
+        redeem_accounts(&voucher_program, &rln, &giver, &pub_a, &tree_id, idc, relayer, &treasury)
     };
     match send(&mut wallet, accounts(&idc, &relayer), &good, &relayer, Send::DryRun).await {
         Err(ExecutionFailureKind::DryRun(report)) => println!("  wallet dry run: {report:?}"),
@@ -244,7 +240,7 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     let hash = send(
         &mut wallet,
         accounts(&other_idc, &relayer),
-        &redeem_message(pub_a, other_idc, &relayer, now, sig),
+        &redeem_message(pub_a, &giver, other_idc, &relayer, now, sig.clone()),
         &relayer,
         Send::Unsimulated,
     )
@@ -256,7 +252,7 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     let hash = send(
         &mut wallet,
         accounts(&idc, &giver),
-        &redeem_message(pub_a, idc, &giver, now, sig),
+        &redeem_message(pub_a, &giver, idc, &giver, now, sig.clone()),
         &giver,
         Send::Unsimulated,
     )
@@ -264,7 +260,7 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     .expect("tampered-relayer redeem submits");
     expect_reverted(&wallet, hash, "redeem with a tampered relayer").await;
     assert_eq!(
-        read_voucher(&wallet, &voucher_program, &pub_a).await.unwrap().status,
+        read_voucher(&wallet, &voucher_program, &giver, &pub_a).await.unwrap().status,
         VoucherStatus::Active,
         "tampered redeems leave the voucher active"
     );
@@ -275,7 +271,7 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     let hash = send(
         &mut wallet,
         refund_accounts(&voucher_program, &pub_a, &giver),
-        &VoucherMessage::Refund { voucher_pubkey: pub_a, now_ms: now },
+        &VoucherMessage::Refund { voucher_pubkey: pub_a, giver: *giver.value(), now_ms: now },
         &giver,
         Send::Unsimulated,
     )
@@ -291,7 +287,7 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     let hash = send(
         &mut wallet,
         accounts(&idc, &relayer),
-        &redeem_message(pub_a, idc, &relayer, now, sig),
+        &redeem_message(pub_a, &giver, idc, &relayer, now, sig.clone()),
         &relayer,
         Send::Simulated,
     )
@@ -310,7 +306,7 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     assert_eq!(treasury_after - treasury_before, price, "treasury got the price");
     assert_eq!(balance(&wallet, &escrow_a).await, 0, "escrow emptied");
     assert_eq!(
-        read_voucher(&wallet, &voucher_program, &pub_a).await.unwrap().status,
+        read_voucher(&wallet, &voucher_program, &giver, &pub_a).await.unwrap().status,
         VoucherStatus::Redeemed { id_commitment: idc, relayer: *relayer.value() }
     );
     let gained = relayer_after as i128 - relayer_before as i128;
@@ -328,7 +324,7 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     let hash = send(
         &mut wallet,
         accounts(&idc, &relayer),
-        &redeem_message(pub_a, idc, &relayer, now, sig),
+        &redeem_message(pub_a, &giver, idc, &relayer, now, sig.clone()),
         &relayer,
         Send::Unsimulated,
     )
@@ -338,7 +334,7 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     let hash = send(
         &mut wallet,
         refund_accounts(&voucher_program, &pub_a, &giver),
-        &VoucherMessage::Refund { voucher_pubkey: pub_a, now_ms: now },
+        &VoucherMessage::Refund { voucher_pubkey: pub_a, giver: *giver.value(), now_ms: now },
         &giver,
         Send::Unsimulated,
     )
@@ -349,7 +345,7 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     // ── voucher B: refund after expiry ────────────────────────────────
     println!("== voucher B: expiry + refund");
     let key_b = new_voucher_key();
-    let pub_b = key_b.verifying_key().to_bytes();
+    let pub_b = key_b.public_key();
     let now = read_chain_time_ms(&wallet).await;
     let terms_b = VoucherTerms {
         expiry_ms: now + 20_000,
@@ -359,7 +355,7 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
         .await
         .expect("deposit B sends");
     expect_included(&wallet, hash, "deposit B").await;
-    let escrow_b = voucher_account(&voucher_program, &pub_b);
+    let escrow_b = voucher_account(&voucher_program, &giver, &pub_b);
     assert_eq!(balance(&wallet, &escrow_b).await, VOUCHER_AMOUNT);
     wait_for_clock(&wallet, terms_b.expiry_ms).await;
     let giver_before = balance(&wallet, &giver).await;
@@ -367,7 +363,7 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     let hash = send(
         &mut wallet,
         refund_accounts(&voucher_program, &pub_b, &giver),
-        &VoucherMessage::Refund { voucher_pubkey: pub_b, now_ms: now },
+        &VoucherMessage::Refund { voucher_pubkey: pub_b, giver: *giver.value(), now_ms: now },
         &giver,
         Send::Simulated,
     )
@@ -376,7 +372,7 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     expect_included(&wallet, hash, "refund B after expiry").await;
     assert_eq!(balance(&wallet, &escrow_b).await, 0, "escrow B emptied");
     assert_eq!(
-        read_voucher(&wallet, &voucher_program, &pub_b).await.unwrap().status,
+        read_voucher(&wallet, &voucher_program, &giver, &pub_b).await.unwrap().status,
         VoucherStatus::Refunded
     );
     let giver_after = balance(&wallet, &giver).await;
@@ -387,11 +383,11 @@ async fn voucher_lifecycle_on_a_live_sequencer() {
     assert!(giver_after > giver_before, "the giver got the escrow back");
 
     // A redeem of the refunded voucher is refused.
-    let sig_b = sign_redeem(&voucher_program, &key_b, &terms_b, &other_idc, &relayer);
+    let sig_b = sign_redeem(&voucher_program, &key_b, &giver, &terms_b, &other_idc, &relayer);
     let hash = send(
         &mut wallet,
-        redeem_accounts(&voucher_program, &rln, &pub_b, &tree_id, &other_idc, &relayer, &treasury),
-        &redeem_message(pub_b, other_idc, &relayer, now, sig_b),
+        redeem_accounts(&voucher_program, &rln, &giver, &pub_b, &tree_id, &other_idc, &relayer, &treasury),
+        &redeem_message(pub_b, &giver, other_idc, &relayer, now, sig_b.clone()),
         &relayer,
         Send::Unsimulated,
     )

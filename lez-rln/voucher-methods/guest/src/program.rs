@@ -18,7 +18,6 @@
 //! failure anywhere reverts the whole transaction, so "spent" and
 //! "registered" and "reimbursed" land together or not at all.
 
-use ed25519_dalek::{Signature, VerifyingKey};
 use lee_core::{
     account::{AccountId, Actor},
     native_token,
@@ -26,12 +25,12 @@ use lee_core::{
 };
 use rln_layouts::{CLOCK_CLAIM_TOLERANCE_MS, Message as RlnMessage, config_seed};
 use voucher_layouts::{
-    VoucherMessage, VoucherState, VoucherStatus, deposit_digest, encode,
+    VoucherMessage, VoucherState, VoucherStatus, encode,
     exit::{
         EXIT_VOUCHER_EXPIRED, EXIT_VOUCHER_MISSING, EXIT_VOUCHER_NOT_ACTIVE,
         EXIT_VOUCHER_NOT_EXPIRED,
     },
-    redeem_digest, voucher_seed,
+    redeem_digest, voucher_seed, wots,
 };
 
 use crate::ensure;
@@ -48,13 +47,10 @@ fn require_receiver(input: &ReceiveInput, seed: [u8; 32]) {
     );
 }
 
-/// Verify an ed25519 signature by the voucher key over a 32-byte digest.
-/// `verify_strict` refuses small-order keys and non-canonical encodings.
-pub fn verify_voucher_signature(pubkey: &[u8; 32], digest: &[u8; 32], signature: &[u8; 64]) {
-    let key = VerifyingKey::from_bytes(pubkey).expect("voucher pubkey is not a valid ed25519 key");
-    let sig = Signature::from_bytes(signature);
+/// Verify the voucher key's one-time signature over a 32-byte digest.
+pub fn verify_voucher_signature(pubkey: &[u8; 32], digest: &[u8; 32], signature: &wots::Signature) {
     assert!(
-        key.verify_strict(digest, &sig).is_ok(),
+        wots::verify(pubkey, digest, signature),
         "invalid voucher signature"
     );
 }
@@ -101,9 +97,8 @@ pub fn handle_message(input: &ReceiveInput, msg: VoucherMessage) -> Response {
             rln_program,
             tree_id,
             rate_limit,
-            deposit_signature,
         } => {
-            let seed = voucher_seed(&voucher_pubkey);
+            let seed = voucher_seed(&giver, &voucher_pubkey);
             require_receiver(input, seed);
             assert!(input.from.is_none(), "Deposit is an entry message");
             assert!(
@@ -111,20 +106,6 @@ pub fn handle_message(input: &ReceiveInput, msg: VoucherMessage) -> Response {
                 "AccountAlreadyInitialized: voucher already exists"
             );
             assert!(amount > 0, "a voucher must hold something");
-            verify_voucher_signature(
-                &voucher_pubkey,
-                &deposit_digest(
-                    program.value(),
-                    &voucher_pubkey,
-                    &giver,
-                    amount,
-                    expiry_ms,
-                    &rln_program,
-                    &tree_id,
-                    rate_limit,
-                ),
-                &deposit_signature,
-            );
             let state = VoucherState {
                 voucher_pubkey,
                 giver,
@@ -148,12 +129,13 @@ pub fn handle_message(input: &ReceiveInput, msg: VoucherMessage) -> Response {
         }
         VoucherMessage::Redeem {
             voucher_pubkey,
+            giver,
             id_commitment,
             relayer,
             now_ms,
             signature,
         } => {
-            let seed = voucher_seed(&voucher_pubkey);
+            let seed = voucher_seed(&giver, &voucher_pubkey);
             require_receiver(input, seed);
             assert!(input.from.is_none(), "Redeem is an entry message");
             let mut state = decode_state(input);
@@ -172,6 +154,7 @@ pub fn handle_message(input: &ReceiveInput, msg: VoucherMessage) -> Response {
                 &redeem_digest(
                     program.value(),
                     &voucher_pubkey,
+                    &giver,
                     &state.rln_program,
                     &state.tree_id,
                     state.rate_limit,
@@ -212,9 +195,10 @@ pub fn handle_message(input: &ReceiveInput, msg: VoucherMessage) -> Response {
         }
         VoucherMessage::Refund {
             voucher_pubkey,
+            giver,
             now_ms,
         } => {
-            let seed = voucher_seed(&voucher_pubkey);
+            let seed = voucher_seed(&giver, &voucher_pubkey);
             require_receiver(input, seed);
             assert!(input.from.is_none(), "Refund is an entry message");
             let mut state = decode_state(input);
@@ -247,7 +231,6 @@ pub fn handle_message(input: &ReceiveInput, msg: VoucherMessage) -> Response {
 mod tests {
     use std::collections::BTreeSet;
 
-    use ed25519_dalek::{Signer, SigningKey};
     use lee_core::{account::ActorState, native_token::NATIVE_TOKEN_PROGRAM_ID};
 
     use super::*;
@@ -263,12 +246,15 @@ mod tests {
     const NOW: u64 = 1_000_000;
     const RATE: u64 = 100;
 
-    fn key() -> SigningKey {
-        SigningKey::from_bytes(&[7u8; 32])
+    fn key() -> wots::SecretKey {
+        wots::SecretKey {
+            seed: [7u8; 32],
+            salt: [1u8; 16],
+        }
     }
 
     fn pubkey() -> [u8; 32] {
-        key().verifying_key().to_bytes()
+        key().public_key()
     }
 
     fn commitment() -> [u8; 32] {
@@ -282,7 +268,7 @@ mod tests {
     }
 
     fn voucher_actor() -> Actor {
-        Actor::new(pda(&program(), voucher_seed(&pubkey())), program())
+        Actor::new(pda(&program(), voucher_seed(&GIVER, &pubkey())), program())
     }
 
     fn state(status: VoucherStatus) -> VoucherState {
@@ -312,7 +298,6 @@ mod tests {
     }
 
     fn deposit_msg() -> VoucherMessage {
-        let digest = deposit_digest(&PROGRAM, &pubkey(), &GIVER, AMOUNT, EXPIRY, &RLN, &TREE, RATE);
         VoucherMessage::Deposit {
             voucher_pubkey: pubkey(),
             giver: GIVER,
@@ -321,18 +306,31 @@ mod tests {
             rln_program: RLN,
             tree_id: TREE,
             rate_limit: RATE,
-            deposit_signature: key().sign(&digest).to_bytes(),
         }
     }
 
-    fn redeem_sig(id_commitment: &[u8; 32], relayer: &[u8; 32]) -> [u8; 64] {
-        let digest = redeem_digest(&PROGRAM, &pubkey(), &RLN, &TREE, RATE, id_commitment, relayer);
-        key().sign(&digest).to_bytes()
+    fn redeem_sig(id_commitment: &[u8; 32], relayer: &[u8; 32]) -> wots::Signature {
+        let digest = redeem_digest(
+            &PROGRAM,
+            &pubkey(),
+            &GIVER,
+            &RLN,
+            &TREE,
+            RATE,
+            id_commitment,
+            relayer,
+        );
+        key().sign(&digest)
     }
 
-    fn redeem_msg(id_commitment: [u8; 32], relayer: [u8; 32], sig: [u8; 64]) -> VoucherMessage {
+    fn redeem_msg(
+        id_commitment: [u8; 32],
+        relayer: [u8; 32],
+        sig: wots::Signature,
+    ) -> VoucherMessage {
         VoucherMessage::Redeem {
             voucher_pubkey: pubkey(),
+            giver: GIVER,
             id_commitment,
             relayer,
             now_ms: NOW,
@@ -384,33 +382,33 @@ mod tests {
         );
     }
 
+    /// The PDA is the giver's: the same key under another giver is another
+    /// voucher, so a squatter can't occupy the giver's address.
     #[test]
-    #[should_panic(expected = "invalid voucher signature")]
-    fn deposit_terms_are_bound_by_the_voucher_key() {
+    #[should_panic(expected = "wrong actor")]
+    fn a_deposit_naming_another_giver_lands_nowhere() {
         let VoucherMessage::Deposit {
             voucher_pubkey,
-            giver,
+            amount,
             expiry_ms,
             rln_program,
             tree_id,
             rate_limit,
-            deposit_signature,
             ..
         } = deposit_msg()
         else {
             unreachable!()
         };
         let _ = handle_message(
-            &input(None, &[GIVER]),
+            &input(None, &[OTHER]),
             VoucherMessage::Deposit {
                 voucher_pubkey,
-                giver,
-                amount: 1, // squatter changes the terms
+                giver: OTHER,
+                amount,
                 expiry_ms,
                 rln_program,
                 tree_id,
                 rate_limit,
-                deposit_signature,
             },
         );
     }
@@ -456,7 +454,7 @@ mod tests {
         assert_eq!(reimburse.to, Actor::new(escrow, NATIVE_TOKEN_PROGRAM_ID));
         assert_eq!(
             reimburse.pda_seeds,
-            BTreeSet::from([PdaSeed::new(voucher_seed(&pubkey()))])
+            BTreeSet::from([PdaSeed::new(voucher_seed(&GIVER, &pubkey()))])
         );
         assert_eq!(
             AccountId::for_public_pda(&program(), reimburse.pda_seeds.first().unwrap()),
@@ -520,6 +518,7 @@ mod tests {
             &input(Some(&state(VoucherStatus::Active)), &[RELAYER]),
             VoucherMessage::Redeem {
                 voucher_pubkey: pubkey(),
+                giver: GIVER,
                 id_commitment: commitment(),
                 relayer: RELAYER,
                 now_ms: EXPIRY,
@@ -544,6 +543,7 @@ mod tests {
             &input(Some(&state(VoucherStatus::Active)), &[]),
             VoucherMessage::Refund {
                 voucher_pubkey: pubkey(),
+                giver: GIVER,
                 now_ms: EXPIRY - 1,
             },
         );
@@ -555,6 +555,7 @@ mod tests {
             &input(Some(&state(VoucherStatus::Active)), &[]),
             VoucherMessage::Refund {
                 voucher_pubkey: pubkey(),
+                giver: GIVER,
                 now_ms: EXPIRY,
             },
         );
@@ -582,6 +583,7 @@ mod tests {
             ),
             VoucherMessage::Refund {
                 voucher_pubkey: pubkey(),
+                giver: GIVER,
                 now_ms: EXPIRY,
             },
         );
@@ -590,11 +592,16 @@ mod tests {
     #[test]
     #[should_panic(expected = "wrong actor")]
     fn a_message_for_another_voucher_is_refused() {
-        let other = SigningKey::from_bytes(&[8u8; 32]).verifying_key().to_bytes();
+        let other = wots::SecretKey {
+            seed: [8u8; 32],
+            salt: [1u8; 16],
+        }
+        .public_key();
         let _ = handle_message(
             &input(Some(&state(VoucherStatus::Active)), &[]),
             VoucherMessage::Refund {
                 voucher_pubkey: other,
+                giver: GIVER,
                 now_ms: EXPIRY,
             },
         );

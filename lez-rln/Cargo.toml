@@ -33,7 +33,6 @@ borsh = { version = "1", features = ["derive"] }
 
 rln-layouts = { path = "rln-layouts" }
 voucher-layouts = { path = "voucher-layouts" }
-ed25519-dalek = { version = "2.2.0", features = ["rand_core"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 # The voucher spike's session replay (src/voucher.rs) runs guests through the
 # r0vm executor, as cycle_harness does.

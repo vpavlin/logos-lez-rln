@@ -15,7 +15,6 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ed25519_dalek::{Signer as _, SigningKey};
 use nssa::{AccountId, Actor, program::Program};
 use nssa_core::{
     native_token::NATIVE_TOKEN_PROGRAM_ID,
@@ -23,7 +22,8 @@ use nssa_core::{
     program::{PdaSeed, ReceiveInput, Transition},
 };
 use voucher_layouts::{
-    VoucherMessage, VoucherState, deposit_digest, encode, redeem_digest, voucher_seed,
+    VoucherMessage, VoucherState, encode, redeem_digest, voucher_seed,
+    wots::{SecretKey, Signature},
 };
 use wallet::{AccountIdentity, AccountMention, FeeParams};
 
@@ -51,26 +51,51 @@ pub fn load_voucher_program() -> Program {
     Program::new(bytes.into()).expect("voucher .bin parses")
 }
 
-pub fn voucher_account(voucher_program: &AccountId, pubkey: &[u8; 32]) -> AccountId {
-    AccountId::for_public_pda(voucher_program, &PdaSeed::new(voucher_seed(pubkey)))
+/// A fresh one-time voucher key (seed and salt from the OS RNG).
+pub fn new_voucher_key() -> SecretKey {
+    use rand_core::RngCore as _;
+    let mut key = SecretKey {
+        seed: [0; 32],
+        salt: [0; 16],
+    };
+    rand_core::OsRng.fill_bytes(&mut key.seed);
+    rand_core::OsRng.fill_bytes(&mut key.salt);
+    key
 }
 
-pub fn voucher_actor(voucher_program: &AccountId, pubkey: &[u8; 32]) -> Actor {
-    Actor::new(voucher_account(voucher_program, pubkey), *voucher_program)
+pub fn voucher_account(voucher_program: &AccountId, giver: &AccountId, pubkey: &[u8; 32]) -> AccountId {
+    AccountId::for_public_pda(
+        voucher_program,
+        &PdaSeed::new(voucher_seed(giver.value(), pubkey)),
+    )
+}
+
+pub fn voucher_actor(voucher_program: &AccountId, giver: &AccountId, pubkey: &[u8; 32]) -> Actor {
+    Actor::new(voucher_account(voucher_program, giver, pubkey), *voucher_program)
 }
 
 pub async fn read_voucher(
     wallet: &Wallet,
     voucher_program: &AccountId,
+    giver: &AccountId,
     pubkey: &[u8; 32],
 ) -> Option<VoucherState> {
-    let bytes = read_actor_state(wallet, voucher_actor(voucher_program, pubkey), "voucher").await;
+    let bytes = read_actor_state(
+        wallet,
+        voucher_actor(voucher_program, giver, pubkey),
+        "voucher",
+    )
+    .await;
     (!bytes.is_empty()).then(|| borsh::from_slice(&bytes).expect("voucher state decodes"))
 }
 
 /// The voucher actor (root) and the escrow (its native balance).
-fn voucher_mentions(voucher_program: &AccountId, pubkey: &[u8; 32]) -> [AccountMention; 2] {
-    let seed = voucher_seed(pubkey);
+fn voucher_mentions(
+    voucher_program: &AccountId,
+    giver: &AccountId,
+    pubkey: &[u8; 32],
+) -> [AccountMention; 2] {
+    let seed = voucher_seed(giver.value(), pubkey);
     [
         pda_mention(*voucher_program, seed, *voucher_program),
         pda_mention(*voucher_program, seed, NATIVE_TOKEN_PROGRAM_ID),
@@ -87,54 +112,40 @@ pub struct VoucherTerms {
     pub rate_limit: u64,
 }
 
-pub fn deposit_message(
-    voucher_program: &AccountId,
-    key: &SigningKey,
-    giver: &AccountId,
-    terms: &VoucherTerms,
-) -> VoucherMessage {
-    let pubkey = key.verifying_key().to_bytes();
-    let digest = deposit_digest(
-        voucher_program.value(),
-        &pubkey,
-        giver.value(),
-        terms.amount,
-        terms.expiry_ms,
-        terms.rln_program.value(),
-        &terms.tree_id,
-        terms.rate_limit,
-    );
+pub fn deposit_message(key: &SecretKey, giver: &AccountId, terms: &VoucherTerms) -> VoucherMessage {
     VoucherMessage::Deposit {
-        voucher_pubkey: pubkey,
+        voucher_pubkey: key.public_key(),
         giver: *giver.value(),
         amount: terms.amount,
         expiry_ms: terms.expiry_ms,
         rln_program: *terms.rln_program.value(),
         tree_id: terms.tree_id,
         rate_limit: terms.rate_limit,
-        deposit_signature: key.sign(&digest).to_bytes(),
     }
 }
 
 /// What the CLAIMER does offline with the voucher secret: authorize one
 /// relayer to register one commitment. No chain access, no funds.
+/// ONE signature per voucher key (it is a one-time signature).
 pub fn sign_redeem(
     voucher_program: &AccountId,
-    key: &SigningKey,
+    key: &SecretKey,
+    giver: &AccountId,
     terms: &VoucherTerms,
     id_commitment: &[u8; 32],
     relayer: &AccountId,
-) -> [u8; 64] {
+) -> Signature {
     let digest = redeem_digest(
         voucher_program.value(),
-        &key.verifying_key().to_bytes(),
+        &key.public_key(),
+        giver.value(),
         terms.rln_program.value(),
         &terms.tree_id,
         terms.rate_limit,
         id_commitment,
         relayer.value(),
     );
-    key.sign(&digest).to_bytes()
+    key.sign(&digest)
 }
 
 /// Deposit: the giver signs and pays the fee; the wallet simulates first, so
@@ -142,13 +153,12 @@ pub fn sign_redeem(
 pub async fn send_deposit(
     wallet: &Wallet,
     voucher_program: &AccountId,
-    key: &SigningKey,
+    key: &SecretKey,
     giver: &AccountId,
     terms: &VoucherTerms,
 ) -> Result<common::HashType, wallet::ExecutionFailureKind> {
-    let pubkey = key.verifying_key().to_bytes();
-    let accounts = deposit_accounts(voucher_program, &pubkey, giver);
-    let message = Program::serialize_message(deposit_message(voucher_program, key, giver, terms))
+    let accounts = deposit_accounts(voucher_program, &key.public_key(), giver);
+    let message = Program::serialize_message(deposit_message(key, giver, terms))
         .expect("message serializes");
     wallet
         .send_pub_tx_paid_by(accounts, 0, message, Some(*giver))
@@ -160,21 +170,23 @@ pub fn deposit_accounts(
     pubkey: &[u8; 32],
     giver: &AccountId,
 ) -> Vec<AccountMention> {
-    let [voucher, escrow] = voucher_mentions(voucher_program, pubkey);
+    let [voucher, escrow] = voucher_mentions(voucher_program, giver, pubkey);
     vec![voucher, escrow, AccountIdentity::Public(*giver).balance()]
 }
 
 /// The accounts a redeem declares. The voucher state names the registry.
+#[allow(clippy::too_many_arguments)]
 pub fn redeem_accounts(
     voucher_program: &AccountId,
     rln: &ProgramIds,
+    giver: &AccountId,
     pubkey: &[u8; 32],
     tree_id: &[u8; 32],
     id_commitment: &[u8; 32],
     relayer: &AccountId,
     treasury: &AccountId,
 ) -> Vec<AccountMention> {
-    let [voucher, escrow] = voucher_mentions(voucher_program, pubkey);
+    let [voucher, escrow] = voucher_mentions(voucher_program, giver, pubkey);
     vec![
         voucher,
         escrow,
@@ -229,13 +241,15 @@ pub async fn send(
 
 pub fn redeem_message(
     pubkey: [u8; 32],
+    giver: &AccountId,
     id_commitment: [u8; 32],
     relayer: &AccountId,
     now_ms: u64,
-    signature: [u8; 64],
+    signature: Signature,
 ) -> VoucherMessage {
     VoucherMessage::Redeem {
         voucher_pubkey: pubkey,
+        giver: *giver.value(),
         id_commitment,
         relayer: *relayer.value(),
         now_ms,
@@ -248,7 +262,7 @@ pub fn refund_accounts(
     pubkey: &[u8; 32],
     giver: &AccountId,
 ) -> Vec<AccountMention> {
-    let [voucher, escrow] = voucher_mentions(voucher_program, pubkey);
+    let [voucher, escrow] = voucher_mentions(voucher_program, giver, pubkey);
     vec![
         voucher,
         escrow,
@@ -285,6 +299,7 @@ pub async fn replay_redeem(
     voucher_program: (&AccountId, &Program),
     rln: &ProgramIds,
     rln_programs: (&Program, &Program),
+    giver: &AccountId,
     pubkey: &[u8; 32],
     tree_id: &[u8; 32],
     id_commitment: &[u8; 32],
@@ -308,7 +323,7 @@ pub async fn replay_redeem(
         rln.registration,
     );
     let tree = crate::merkle_tree::tree_actor(rln, tree_id);
-    let root = voucher_actor(voucher_program.0, pubkey);
+    let root = voucher_actor(voucher_program.0, giver, pubkey);
     let mut states = HashMap::new();
     for actor in [root, config, membership, tree] {
         states.insert(
