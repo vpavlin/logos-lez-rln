@@ -1,0 +1,16 @@
+[package]
+name = "voucher-layouts"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]
+borsh = { version = "1", default-features = false, features = ["derive"] }
+sha2 = { version = "0.10", default-features = false }
+rln-layouts = { path = "../rln-layouts", default-features = false }
+
+[lints]
+workspace = true

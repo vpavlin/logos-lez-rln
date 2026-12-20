@@ -207,7 +207,7 @@ pub fn load_programs() -> (Program, Program) {
 
 /// Read one actor's state, panicking with `label` on a transport error. An
 /// account or actor that was never written reads as empty.
-async fn read_actor_state(wallet_core: &Wallet, actor: Actor, label: &str) -> Vec<u8> {
+pub async fn read_actor_state(wallet_core: &Wallet, actor: Actor, label: &str) -> Vec<u8> {
     wallet_core
         .get_account_view(actor)
         .await
@@ -527,7 +527,7 @@ pub async fn create_identity(wallet_core: &mut Wallet, user_message_limit: u64) 
 /// self-pay has nothing to draw on, and no program can mint native: this has
 /// to name an account funded at genesis, over the bridge, or by a transfer
 /// from something already funded.
-fn fee_payer() -> Option<AccountId> {
+pub fn fee_payer() -> Option<AccountId> {
     std::env::var("LEZ_RLN_PAYER")
         .ok()
         .map(|raw| parse_account_id(&raw).unwrap_or_else(|e| panic!("LEZ_RLN_PAYER is {e}")))
@@ -879,7 +879,7 @@ async fn ensure_program(
 /// A PDA of `program` derived from `seed`, mentioned as `select`'s actor and
 /// not signed for. The wallet turns the seed into admission evidence, so the
 /// mention works before the account exists.
-fn pda_mention(program: AccountId, seed: [u8; 32], select: AccountId) -> AccountMention {
+pub fn pda_mention(program: AccountId, seed: [u8; 32], select: AccountId) -> AccountMention {
     AccountIdentity::PublicPda {
         program,
         seed: PdaSeed::new(seed),
@@ -1351,7 +1351,7 @@ pub struct TxPlan {
     pub accounts: Vec<AccountMention>,
 }
 
-fn config_mention(programs: &ProgramIds, tree_id: &[u8; 32]) -> AccountMention {
+pub fn config_mention(programs: &ProgramIds, tree_id: &[u8; 32]) -> AccountMention {
     pda_mention(
         programs.registration,
         config_seed(tree_id),
@@ -1359,7 +1359,7 @@ fn config_mention(programs: &ProgramIds, tree_id: &[u8; 32]) -> AccountMention {
     )
 }
 
-fn membership_mention(
+pub fn membership_mention(
     programs: &ProgramIds,
     tree_id: &[u8; 32],
     id_commitment: &[u8; 32],
@@ -1371,7 +1371,7 @@ fn membership_mention(
     )
 }
 
-fn tree_mention(programs: &ProgramIds, tree_id: &[u8; 32]) -> AccountMention {
+pub fn tree_mention(programs: &ProgramIds, tree_id: &[u8; 32]) -> AccountMention {
     pda_mention(programs.registration, main_seed(tree_id), programs.merkle)
 }
 
@@ -1394,7 +1394,7 @@ fn required_fee_payer(label: &str) -> AccountId {
 /// `max_fee` is the declared cap, normally the `fee_reserve` the caller
 /// checked the payer against: the chain refuses a cap below its reserve, so
 /// the two must come from the same quote.
-async fn send_metered_tx(
+pub async fn send_metered_tx(
     wallet_core: &mut Wallet,
     plan: TxPlan,
     fee_payer: AccountId,
@@ -1438,7 +1438,7 @@ const DECLARED_MAX_FEE: u128 = (10_000_000 + ASSUMED_DATA_BYTES) * 64;
 
 /// Where a reserve came from, so a refusal can say what it was sized against.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ReserveBasis {
+pub enum ReserveBasis {
     /// Computed from the sequencer's quote at this height.
     Quote(u64),
     Fallback,
@@ -1484,7 +1484,7 @@ fn fee_reserve<E>(quote: Result<FeeStateQuote, E>, gas_limit: u64) -> (u128, Res
 /// Quote the reserve for one transaction. The caller uses the one figure for
 /// both the affordability check and the declared `max_fee`, so the two cannot
 /// disagree about the fee state they were sized against.
-async fn quoted_fee_reserve(wallet_core: &Wallet, label: &str) -> (u128, ReserveBasis) {
+pub async fn quoted_fee_reserve(wallet_core: &Wallet, label: &str) -> (u128, ReserveBasis) {
     use sequencer_service_rpc::RpcClient as _;
     let quote = wallet_core.client().get_fee_state().await;
     if let Err(e) = &quote {

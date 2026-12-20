@@ -11,6 +11,7 @@ pub mod merkle_tree;
 pub mod proof_circuit;
 pub mod rln;
 pub mod spel_seeds;
+pub mod voucher;
 
 #[cfg(all(test, feature = "rc5-state-tests"))]
 mod cycle_harness;

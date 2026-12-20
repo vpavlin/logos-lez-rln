@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["."]
+
+[package]
+name = "lez_rln_voucher_guest"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+path = "src/lib.rs"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+[dependencies]
+# Same lee_core tag as the RLN guests in ../../methods/guest.
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0", default-features = false }
+borsh = { version = "1", default-features = false, features = ["derive"] }
+risc0-zkvm = { version = "3.1.0", default-features = false }
+rln-layouts = { path = "../../rln-layouts", default-features = false }
+voucher-layouts = { path = "../../voucher-layouts", default-features = false }
+ed25519-dalek = { version = "2.2.0", default-features = false }
+
+# risc0's accelerated SHA-256 (as the RLN guest) and curve25519 field
+# arithmetic (as LEZ's own sequencer_stake guest, same rev).
+[patch.crates-io]
+sha2 = { git = "https://github.com/risc0/RustCrypto-hashes", tag = "sha2-v0.10.8-risczero.0" }
+curve25519-dalek = { git = "https://github.com/risc0/curve25519-dalek", rev = "385adda1fa3b66d9aaa8b8fcc99ddc324d33ba32" }
+crypto-bigint = { git = "https://github.com/risc0/RustCrypto-crypto-bigint", rev = "3ab63a6f1048833f7047d5a50532e4a4cc789384" }
+
+[dev-dependencies]
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0", features = ["host"] }
+ed25519-dalek = { version = "2.2.0", features = ["rand_core"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+
+[[bin]]
+name = "rln_voucher"
+path = "src/bin/rln_voucher.rs"
